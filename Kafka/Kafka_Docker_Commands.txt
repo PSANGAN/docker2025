@@ -1,0 +1,70 @@
+## Single Broker Kafka - commands in separate command prompts
+
+# Pull Kakfa image 
+docker run -d --name kafka -p 9092:9092 apache/kafka:4.4.0
+# If the container was stopped
+docker start kafka 
+
+#Run a container
+docker exec -it kafka /bin/bash
+
+# create a topic in Broker
+cd /opt/kafka/bin
+./kafka-topics.sh --bootstrap-server localhost:9092 --create --if-not-exists --topic orders --partitions 7 --replication-factor 1
+
+## separate command prompt window - producer
+ docker exec -it kafka /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic orders
+
+## separate command prompt window - consumer
+docker exec -it kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders --from-beginning
+
+# This commands used - "docker-compose_01.yml"
+# 4 Cmd window 1 for Host/Admin, 1 for producer and 3 for consumer
+
+docker compose -f docker-compose_01.yml up -d
+docker compose ps
+docker logs kafka-1 --tail 5
+
+#(in every window you open)
+set BS=kafka-1:19092,kafka-2:19092,kafka-3:19092
+
+# Run in Admin
+docker network ls
+docker network inspect kafka_default --format "{{range .Containers}}{{.Name}} {{.IPv4Address}}{{println}}{{end}}"
+docker exec -it kafka-1 /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server %BS% | findstr "(id:"
+docker exec -it kafka-1 /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server kafka-1:19092 describe --status
+docker exec -it kafka-1 /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka-3:19092 | findstr "(id:"
+
+docker exec -it kafka-1 /opt/kafka/bin/kafka-topics.sh --bootstrap-server %BS% --create --topic orders --partitions 3 --replication-factor 3 --config min.insync.replicas=2
+docker exec -it kafka-1 /opt/kafka/bin/kafka-topics.sh --bootstrap-server %BS% --describe --topic orders
+
+docker exec -it kafka-1 /opt/kafka/bin/kafka-topics.sh --bootstrap-server %BS% --create --topic logs-rf1 --partitions 3 --replication-factor 1
+docker exec -it kafka-1 /opt/kafka/bin/kafka-topics.sh --bootstrap-server %BS% --describe --topic logs-rf1
+
+# producer window
+set BS=kafka-1:19092,kafka-2:19092,kafka-3:19092
+docker exec -it kafka-1 /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server %BS% --topic orders --producer-property acks=all --property parse.key=true --property key.separator=:
+cust1:order-100
+cust2:order-101
+cust3:order-102
+cust1:order-103
+cust2:order-104
+cust1:order-105
+
+For each extra terminal, run docker exec -it kafka-1 bash and cd /opt/kafka/bin again.
+
+Run in Admin to see the messages are stored in which brokers:
+docker exec -it kafka-1 /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server %BS% --topic orders
+
+Run in Consumer(same window) to see the message for each broker - change the partition each time 
+docker exec -it kafka-1 /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server %BS% --topic orders --partition 0 --offset earliest --max-messages 10 --property print.key=true
+
+# Create Consumer group for all 3 consumers then read from the topics
+docker exec -it kafka-1 /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server %BS% --topic orders --group order-service --from-beginning --property print.key=true --property print.partition=true
+#Cross check the topics offset info in Broker
+docker exec -it kafka-1 /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server %BS% --describe --group order-service
+
+
+docker compose -f docker-compose_01.yml down
+docker compose stop
+docker compose start
